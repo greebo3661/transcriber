@@ -1,0 +1,312 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Транскрибация аудио</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+    <div class="container">
+        <header>
+            <h1>🎙️ Транскрибация аудио</h1>
+            <div id="status" class="status">
+                <span class="status-label">Статус:</span>
+                <span id="status-text">Проверка...</span>
+                <span class="model-info" id="model-info"></span>
+            </div>
+        </header>
+
+        <main>
+            <form id="transcribe-form" enctype="multipart/form-data">
+                <div class="form-group">
+                    <label for="file">Выберите аудио/видео файл:</label>
+                    <input type="file" id="file" name="file" accept="audio/*,video/*" required>
+                    <small>Поддерживаются: WAV, MP3, OGG, FLAC, M4A, AAC, WMA, MP4, AVI, MKV, MOV</small>
+                </div>
+
+                <div class="form-group">
+                    <label>Сервис транскрибации:</label>
+                    <div class="radio-group">
+                        <label class="radio-card">
+                            <input type="radio" name="service" value="whisper-large-v3" checked>
+                            <div class="radio-content">
+                                <strong>Whisper Large v3</strong>
+                                <small>Универсальный, быстрый, многоязычный</small>
+                            </div>
+                        </label>
+                        <label class="radio-card">
+                            <input type="radio" name="service" value="giga-am">
+                            <div class="radio-content">
+                                <strong>GigaAM</strong>
+                                <small>Русский язык, автоматическая диаризация</small>
+                            </div>
+                        </label>
+                    </div>
+                </div>
+
+                <div id="whisper-options" class="options-panel">
+                    <h3>Настройки Whisper</h3>
+                    
+                    <div class="form-group">
+                        <label for="language">Язык (оставьте пустым для автодетекта):</label>
+                        <input type="text" id="language" name="language" placeholder="ru, en, etc.">
+                    </div>
+
+                    <div class="checkbox-group">
+                        <label>
+                            <input type="checkbox" id="vad_filter" name="vad_filter" checked>
+                            VAD фильтр (убрать тишину)
+                        </label>
+                    </div>
+
+                    <div class="checkbox-group">
+                        <label>
+                            <input type="checkbox" id="diarize" name="diarize">
+                            Диаризация спикеров (медленнее)
+                        </label>
+                    </div>
+
+                    <div class="checkbox-group">
+                        <label>
+                            <input type="checkbox" id="word_timestamps" name="word_timestamps">
+                            Таймстампы на уровне слов
+                        </label>
+                    </div>
+                </div>
+
+                <div id="giga-options" class="options-panel" style="display: none;">
+                    <h3>Настройки GigaAM</h3>
+                    <p>GigaAM автоматически применяет диаризацию для русского языка</p>
+                </div>
+
+                <div class="llm-section">
+                    <div class="checkbox-group">
+                        <label>
+                            <input type="checkbox" id="use_llm" name="use_llm">
+                            <strong>Анализ текста с помощью LLM</strong>
+                        </label>
+                    </div>
+
+                    <div id="llm-options" class="llm-panel" style="display: none;">
+                        <label for="llm_prompt">Промпт для анализа:</label>
+                        <textarea 
+                            id="llm_prompt" 
+                            name="llm_prompt" 
+                            rows="4" 
+                            placeholder="Например: Сделай краткое саммари основных тем разговора&#10;Или: Извлеки все упомянутые даты и задачи&#10;Или: Определи тональность и ключевые инсайты"
+                        ></textarea>
+                        <small>Текст транскрибации будет отправлен в LLM вместе с этим промптом</small>
+                    </div>
+                </div>
+
+                <button type="submit" id="submit-btn" class="submit-btn">
+                    <span class="btn-text">Транскрибировать</span>
+                    <span class="loader" style="display: none;"></span>
+                </button>
+            </form>
+
+            <div id="progress" class="progress" style="display: none;">
+                <div class="progress-bar">
+                    <div class="progress-fill"></div>
+                </div>
+                <p class="progress-text">Обработка...</p>
+            </div>
+
+            <div id="result" class="result" style="display: none;">
+                <h2>Результат</h2>
+                <div id="result-content"></div>
+            </div>
+        </main>
+    </div>
+
+    <script>
+        // Загрузка сохранённого промпта
+        document.addEventListener('DOMContentLoaded', function() {
+            const savedPrompt = localStorage.getItem('llm_prompt');
+            if (savedPrompt) {
+                document.getElementById('llm_prompt').value = savedPrompt;
+            }
+        });
+
+        // Сохранение промпта при изменении
+        document.getElementById('llm_prompt').addEventListener('input', function() {
+            localStorage.setItem('llm_prompt', this.value);
+        });
+
+        // Показ/скрытие LLM опций
+        document.getElementById('use_llm').addEventListener('change', function() {
+            const llmOptions = document.getElementById('llm-options');
+            llmOptions.style.display = this.checked ? 'block' : 'none';
+        });
+
+        // Переключение опций в зависимости от сервиса
+        document.querySelectorAll('input[name="service"]').forEach(radio => {
+            radio.addEventListener('change', function() {
+                const whisperOpts = document.getElementById('whisper-options');
+                const gigaOpts = document.getElementById('giga-options');
+                
+                if (this.value === 'whisper-large-v3') {
+                    whisperOpts.style.display = 'block';
+                    gigaOpts.style.display = 'none';
+                } else {
+                    whisperOpts.style.display = 'none';
+                    gigaOpts.style.display = 'block';
+                }
+            });
+        });
+
+        // Проверка статуса при загрузке
+        async function checkStatus() {
+            try {
+                const response = await fetch('/api/status');
+                const data = await response.json();
+                
+                const statusText = document.getElementById('status-text');
+                const modelInfo = document.getElementById('model-info');
+                
+                if (data.active_model) {
+                    statusText.textContent = 'Активна модель: ' + data.active_model;
+                    statusText.className = 'status-active';
+                    modelInfo.textContent = `(простой: ${data.idle_seconds}s)`;
+                } else {
+                    statusText.textContent = 'VRAM свободна';
+                    statusText.className = 'status-idle';
+                    modelInfo.textContent = '';
+                }
+            } catch (error) {
+                document.getElementById('status-text').textContent = 'Ошибка связи с оркестром';
+                document.getElementById('status-text').className = 'status-error';
+            }
+        }
+
+        checkStatus();
+        setInterval(checkStatus, 5000);
+
+        // Обработка формы
+        document.getElementById('transcribe-form').addEventListener('submit', async function(e) {
+            e.preventDefault();
+            
+            const formData = new FormData(this);
+            const service = formData.get('service');
+            
+            // Добавляем булевы параметры для Whisper
+            if (service === 'whisper-large-v3') {
+                formData.set('diarize', document.getElementById('diarize').checked);
+                formData.set('word_timestamps', document.getElementById('word_timestamps').checked);
+                formData.set('vad_filter', document.getElementById('vad_filter').checked);
+            }
+
+            // LLM параметры
+            formData.set('use_llm', document.getElementById('use_llm').checked);
+            if (document.getElementById('use_llm').checked) {
+                formData.set('llm_prompt', document.getElementById('llm_prompt').value);
+            }
+            
+            const submitBtn = document.getElementById('submit-btn');
+            const btnText = submitBtn.querySelector('.btn-text');
+            const loader = submitBtn.querySelector('.loader');
+            const progress = document.getElementById('progress');
+            const result = document.getElementById('result');
+            
+            // UI обновление
+            submitBtn.disabled = true;
+            btnText.style.display = 'none';
+            loader.style.display = 'inline-block';
+            progress.style.display = 'block';
+            result.style.display = 'none';
+            
+            try {
+                const response = await fetch('/api/transcribe', {
+                    method: 'POST',
+                    body: formData
+                });
+                
+                const data = await response.json();
+                
+                if (!response.ok) {
+                    throw new Error(data.error || 'Ошибка транскрибации');
+                }
+                
+                // Показываем результат
+                displayResult(data);
+                
+            } catch (error) {
+                alert('Ошибка: ' + error.message);
+            } finally {
+                submitBtn.disabled = false;
+                btnText.style.display = 'inline';
+                loader.style.display = 'none';
+                progress.style.display = 'none';
+            }
+        });
+
+        function displayResult(data) {
+            const resultDiv = document.getElementById('result');
+            const contentDiv = document.getElementById('result-content');
+            
+            let html = '<div class="result-grid">';
+            
+            // Основная информация
+            html += `
+                <div class="info-card">
+                    <h3>Информация</h3>
+                    <p><strong>Файл:</strong> ${data.filename || 'N/A'}</p>
+                    <p><strong>Язык:</strong> ${data.language || 'N/A'}</p>
+                    <p><strong>Длительность:</strong> ${data.duration ? data.duration.toFixed(1) + 's' : 'N/A'}</p>
+                    <p><strong>Время обработки:</strong> ${data.transcription_time ? data.transcription_time.toFixed(1) + 's' : 'N/A'}</p>
+                    ${data.segments_count ? `<p><strong>Сегментов:</strong> ${data.segments_count}</p>` : ''}
+                </div>
+            `;
+            
+            // Текст транскрибации
+            if (data.text) {
+                html += `
+                    <div class="text-card">
+                        <h3>Распознанный текст</h3>
+                        <div class="text-content">${escapeHtml(data.text)}</div>
+                    </div>
+                `;
+            }
+
+            // LLM анализ
+            if (data.llm_analysis) {
+                html += `
+                    <div class="text-card llm-result">
+                        <h3>🤖 Анализ LLM</h3>
+                        <div class="text-content">${escapeHtml(data.llm_analysis)}</div>
+                    </div>
+                `;
+            }
+            
+            html += '</div>';
+            
+            // Файлы для скачивания
+            if (data.files) {
+                html += '<div class="download-section"><h3>Скачать результаты</h3><div class="download-buttons">';
+                
+                for (const [type, path] of Object.entries(data.files)) {
+                    let label = type;
+                    if (type === 'txt') label = 'Текст (.txt)';
+                    else if (type === 'json') label = 'JSON (.json)';
+                    else if (type === 'llm') label = 'Анализ LLM (.txt)';
+                    
+                    html += `<a href="${path}" class="download-btn" download>${label}</a>`;
+                }
+                
+                html += '</div></div>';
+            }
+            
+            contentDiv.innerHTML = html;
+            resultDiv.style.display = 'block';
+            resultDiv.scrollIntoView({ behavior: 'smooth' });
+        }
+
+        function escapeHtml(text) {
+            const div = document.createElement('div');
+            div.textContent = text;
+            return div.innerHTML.replace(/\n/g, '<br>');
+        }
+    </script>
+</body>
+</html>

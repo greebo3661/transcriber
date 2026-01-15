@@ -1,0 +1,20 @@
+version: '3.8'
+
+services:
+  transcribe-web:
+    build: .
+    container_name: transcribe-web
+    restart: unless-stopped
+    ports:
+      - "5555:5555"
+    env_file:
+      - .env
+    volumes:
+      - ./uploads:/app/uploads
+      - ./downloads:/app/downloads
+    networks:
+      - transcribe-net
+
+networks:
+  transcribe-net:
+    driver: bridge

@@ -1,0 +1,210 @@
+import os
+import uuid
+import time
+import requests
+from pathlib import Path
+from flask import Flask, render_template, request, jsonify, send_file, flash, redirect, url_for
+from werkzeug.utils import secure_filename
+from dotenv import load_dotenv
+
+load_dotenv()
+
+app = Flask(__name__)
+app.secret_key = os.getenv('FLASK_SECRET_KEY')
+app.config['MAX_CONTENT_LENGTH'] = 500 * 1024 * 1024  # 500MB
+
+# Конфигурация из .env
+ORCHESTRATOR_URL = os.getenv('ORCHESTRATOR_URL')
+API_KEY = os.getenv('API_KEY')
+
+# Директории
+UPLOAD_DIR = Path('uploads')
+DOWNLOAD_DIR = Path('downloads')
+UPLOAD_DIR.mkdir(exist_ok=True)
+DOWNLOAD_DIR.mkdir(exist_ok=True)
+
+ALLOWED_EXTENSIONS = {'wav', 'mp3', 'ogg', 'flac', 'm4a', 'aac', 'wma', 'mp4', 'avi', 'mkv', 'mov'}
+
+def allowed_file(filename):
+    return '.' in filename and filename.rsplit('.', 1)[1].lower() in ALLOWED_EXTENSIONS
+
+def call_orchestrator(endpoint, method='GET', **kwargs):
+    """Вызов API оркестра с авторизацией"""
+    url = f"{ORCHESTRATOR_URL}/{endpoint.lstrip('/')}"
+    headers = kwargs.pop('headers', {})
+    headers['Authorization'] = f'Bearer {API_KEY}'
+    
+    try:
+        if method == 'GET':
+            response = requests.get(url, headers=headers, **kwargs)
+        elif method == 'POST':
+            response = requests.post(url, headers=headers, **kwargs)
+        response.raise_for_status()
+        return response
+    except requests.RequestException as e:
+        app.logger.error(f"Orchestrator error: {e}")
+        raise
+
+@app.route('/')
+def index():
+    return render_template('index.html')
+
+@app.route('/api/status')
+def get_status():
+    """Получить статус оркестра"""
+    try:
+        response = call_orchestrator('status')
+        return jsonify(response.json())
+    except Exception as e:
+        return jsonify({'error': str(e)}), 500
+
+@app.route('/api/switch/<service>')
+def switch_service(service):
+    """Переключить сервис (giga-am или whisper-large-v3)"""
+    try:
+        response = call_orchestrator(f'switch/{service}', method='POST')
+        return jsonify(response.json())
+    except Exception as e:
+        return jsonify({'error': str(e)}), 500
+
+@app.route('/api/transcribe', methods=['POST'])
+def transcribe():
+    """Транскрибация файла"""
+    if 'file' not in request.files:
+        return jsonify({'error': 'Файл не загружен'}), 400
+    
+    file = request.files['file']
+    if file.filename == '':
+        return jsonify({'error': 'Файл не выбран'}), 400
+    
+    if not allowed_file(file.filename):
+        return jsonify({'error': 'Недопустимый формат файла'}), 400
+    
+    # Параметры транскрибации
+    service = request.form.get('service', 'whisper-large-v3')
+    language = request.form.get('language', '')
+    diarize = request.form.get('diarize', 'false') == 'true'
+    word_timestamps = request.form.get('word_timestamps', 'false') == 'true'
+    vad_filter = request.form.get('vad_filter', 'true') == 'true'
+    
+    try:
+        # Переключаем сервис
+        app.logger.info(f"Switching to {service}")
+        switch_response = call_orchestrator(f'switch/{service}', method='POST')
+        
+        # Готовим файл для отправки
+        filename = secure_filename(file.filename)
+        
+        # Формируем данные для отправки
+        files_data = {'file': (filename, file.stream, file.content_type)}
+        form_data = {}
+        
+        if service == 'whisper-large-v3':
+            if language:
+                form_data['language'] = language
+            form_data['diarize'] = str(diarize).lower()
+            form_data['word_timestamps'] = str(word_timestamps).lower()
+            form_data['vad_filter'] = str(vad_filter).lower()
+        
+        app.logger.info(f"Transcribing with params: {form_data}")
+        
+        # Отправляем на транскрибацию
+        response = call_orchestrator(
+            'api/v1/transcribe',
+            method='POST',
+            files=files_data,
+            data=form_data,
+            timeout=600
+        )
+        
+        result = response.json()
+        
+        # GigaAM возвращает task_id — нужно дождаться результата
+        if 'task_id' in result and 'state' in result:
+            app.logger.info(f"GigaAM task queued: {result['task_id']}")
+            result = wait_for_gigaam_result(result['task_id'])
+        
+        # Скачиваем результаты
+        if 'files' in result:
+            for file_type, file_path in result['files'].items():
+                try:
+                    file_response = call_orchestrator(file_path.lstrip('/'))
+                    
+                    # Определяем имя файла
+                    if 'task_id' in result:
+                        local_filename = f"{result['task_id']}_{file_type}.{file_type}"
+                    else:
+                        local_filename = file_path.split('/')[-1]
+                    
+                    local_path = DOWNLOAD_DIR / local_filename
+                    
+                    with open(local_path, 'wb') as f:
+                        f.write(file_response.content)
+                    
+                    result['files'][file_type] = f'/download/{local_filename}'
+                except Exception as e:
+                    app.logger.error(f"Error downloading {file_type}: {e}")
+        
+        return jsonify(result)
+        
+    except Exception as e:
+        app.logger.error(f"Transcription error: {e}")
+        return jsonify({'error': str(e)}), 500
+
+def wait_for_gigaam_result(task_id, max_wait=600, poll_interval=2):
+    """Ожидание результата от GigaAM"""
+    start_time = time.time()
+    
+    while time.time() - start_time < max_wait:
+        try:
+            response = call_orchestrator(f'api/v1/tasks/{task_id}')
+            data = response.json()
+            
+            state = data.get('state')
+            
+            if state == 'done':
+                # Преобразуем формат GigaAM в единый формат
+                result = data.get('result', {})
+                return {
+                    'task_id': task_id,
+                    'filename': result.get('fn', 'unknown'),
+                    'text': None,  # GigaAM не возвращает текст напрямую
+                    'language': 'ru',  # GigaAM всегда русский
+                    'duration': result.get('duration'),
+                    'transcription_time': result.get('t'),
+                    'files': {
+                        'txt': f"/api/v1/dl/{result.get('txt')}",
+                        'json': f"/api/v1/dl/{result.get('json')}"
+                    } if result.get('txt') else {}
+                }
+            elif state == 'running':
+                app.logger.info(f"Task {task_id} still running...")
+            elif state == 'queued':
+                app.logger.info(f"Task {task_id} in queue...")
+            else:
+                app.logger.error(f"Unknown state: {state}")
+                raise Exception(f"Unknown task state: {state}")
+            
+            time.sleep(poll_interval)
+            
+        except Exception as e:
+            app.logger.error(f"Error polling task {task_id}: {e}")
+            raise
+    
+    raise Exception(f"Task {task_id} timeout after {max_wait}s")
+
+@app.route('/download/<filename>')
+def download_file(filename):
+    """Скачивание результата"""
+    try:
+        file_path = DOWNLOAD_DIR / secure_filename(filename)
+        if not file_path.exists():
+            return "Файл не найден", 404
+        return send_file(file_path, as_attachment=True, download_name=filename)
+    except Exception as e:
+        app.logger.error(f"Download error: {e}")
+        return str(e), 500
+
+if __name__ == '__main__':
+    port = int(os.getenv('FLASK_PORT', 5555))
+    app.run(host='0.0.0.0', port=port, debug=False)
