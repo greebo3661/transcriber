@@ -1,5 +1,8 @@
 # Transcriber Web Interface
 
+<img width="743" height="824" alt="image" src="https://github.com/user-attachments/assets/9a03cb37-1380-4190-a236-662fa6640e0e" />
+
+
 Веб-интерфейс для транскрибации аудио/видео с поддержкой:
 - **Whisper Large v3** (универсальный, многоязычный)
 - **GigaAM** (русский, с диаризацией)
