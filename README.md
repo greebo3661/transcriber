@@ -1,3 +1,5 @@
+<img width="446" height="618" alt="image" src="https://github.com/user-attachments/assets/d50bd1d6-3ac9-4ff3-8317-1130c8a1829f" />
+
 # Transcriber Web
 
 Веб-интерфейс для транскрибации аудио/видео через внешний оркестратор (Whisper Large v3, GigaAM и др.) с опциональным анализом текста с помощью LLM и отправкой результатов на почту.
