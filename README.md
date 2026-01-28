@@ -1,4 +1,4 @@
-<img width="446" height="618" alt="image" src="https://github.com/user-attachments/assets/d50bd1d6-3ac9-4ff3-8317-1130c8a1829f" />
+<img width="664" height="685" alt="image" src="https://github.com/user-attachments/assets/c3c929a5-c0e0-4bac-b394-95d4c09d1efc" />
 
 # Transcriber Web
 
