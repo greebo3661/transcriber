@@ -52,7 +52,6 @@ def wait_for_llm_ready(max_wait=45, poll_interval=3):
     
     while time.time() - start_time < max_wait:
         try:
-            # Пробуем простой запрос
             response = call_orchestrator(
                 'v1/chat/completions',
                 method='POST',
@@ -70,7 +69,7 @@ def wait_for_llm_ready(max_wait=45, poll_interval=3):
             if 'error' not in data:
                 app.logger.info("LLM is ready")
                 return True
-                
+            
         except Exception as e:
             app.logger.info(f"Waiting for LLM... ({e})")
         
@@ -113,14 +112,8 @@ def transcribe():
     if not allowed_file(file.filename):
         return jsonify({'error': 'Недопустимый формат файла'}), 400
     
-    # Параметры транскрибации
+    # Параметры
     service = request.form.get('service', 'whisper-large-v3')
-    language = request.form.get('language', '')
-    diarize = request.form.get('diarize', 'false') == 'true'
-    word_timestamps = request.form.get('word_timestamps', 'false') == 'true'
-    vad_filter = request.form.get('vad_filter', 'true') == 'true'
-    
-    # LLM параметры
     use_llm = request.form.get('use_llm', 'false') == 'true'
     llm_prompt = request.form.get('llm_prompt', '')
     
@@ -132,72 +125,30 @@ def transcribe():
         # Готовим файл
         filename = secure_filename(file.filename)
         files_data = {'file': (filename, file.stream, file.content_type)}
-        form_data = {}
         
-        if service == 'whisper-large-v3':
-            if language:
-                form_data['language'] = language
-            form_data['diarize'] = str(diarize).lower()
-            form_data['word_timestamps'] = str(word_timestamps).lower()
-            form_data['vad_filter'] = str(vad_filter).lower()
+        app.logger.info(f"Transcribing with {service}")
         
-        app.logger.info(f"Transcribing with params: {form_data}")
-        
-        # Транскрибация
+        # Транскрибация через оркестратор
         response = call_orchestrator(
             'api/v1/transcribe',
             method='POST',
             files=files_data,
-            data=form_data,
             timeout=600
         )
         
         result = response.json()
         
-        # GigaAM асинхронный
-        if 'task_id' in result and 'state' in result:
-            app.logger.info(f"GigaAM task queued: {result['task_id']}")
-            result = wait_for_gigaam_result(result['task_id'])
-        
-        # Скачиваем файлы СРАЗУ
+        # Результат уже в правильном формате от оркестратора
         transcribed_text = result.get('text')
-        downloaded_files = {}
         
-        if 'files' in result:
-            for file_type, file_path in result['files'].items():
-                try:
-                    file_response = call_orchestrator(file_path.lstrip('/'))
-                    
-                    if 'task_id' in result:
-                        local_filename = f"{result['task_id']}_{file_type}.{file_type}"
-                    else:
-                        local_filename = file_path.split('/')[-1]
-                    
-                    local_path = DOWNLOAD_DIR / local_filename
-                    
-                    with open(local_path, 'wb') as f:
-                        f.write(file_response.content)
-                    
-                    downloaded_files[file_type] = f'/download/{local_filename}'
-                    
-                    # Читаем текст если нужно
-                    if file_type == 'txt' and not transcribed_text:
-                        transcribed_text = file_response.content.decode('utf-8')
-                        result['text'] = transcribed_text
-                        
-                except Exception as e:
-                    app.logger.error(f"Error downloading {file_type}: {e}")
-        
-        result['files'] = downloaded_files
-        
-        # LLM анализ
+        # LLM анализ (если нужен)
         if use_llm and transcribed_text and llm_prompt:
             app.logger.info(f"Running LLM analysis")
             try:
                 llm_result = run_llm_analysis(transcribed_text, llm_prompt)
                 result['llm_analysis'] = llm_result
                 
-                # Сохраняем
+                # Сохраняем результат LLM локально
                 llm_filename = f"{result.get('task_id', uuid.uuid4())}_llm_analysis.txt"
                 llm_path = DOWNLOAD_DIR / llm_filename
                 with open(llm_path, 'w', encoding='utf-8') as f:
@@ -214,39 +165,6 @@ def transcribe():
     except Exception as e:
         app.logger.error(f"Transcription error: {e}")
         return jsonify({'error': str(e)}), 500
-
-def wait_for_gigaam_result(task_id, max_wait=600, poll_interval=2):
-    """Ожидание GigaAM"""
-    start_time = time.time()
-    
-    while time.time() - start_time < max_wait:
-        try:
-            response = call_orchestrator(f'api/v1/tasks/{task_id}')
-            data = response.json()
-            state = data.get('state')
-            
-            if state == 'done':
-                result = data.get('result', {})
-                return {
-                    'task_id': task_id,
-                    'filename': result.get('fn', 'unknown'),
-                    'text': None,
-                    'language': 'ru',
-                    'duration': result.get('duration'),
-                    'transcription_time': result.get('t'),
-                    'files': {
-                        'txt': f"/api/v1/dl/{result.get('txt')}",
-                        'json': f"/api/v1/dl/{result.get('json')}"
-                    } if result.get('txt') else {}
-                }
-            
-            time.sleep(poll_interval)
-            
-        except Exception as e:
-            app.logger.error(f"Error polling task {task_id}: {e}")
-            raise
-    
-    raise Exception(f"Task timeout")
 
 def run_llm_analysis(text, user_prompt):
     """LLM анализ"""
@@ -270,7 +188,7 @@ def run_llm_analysis(text, user_prompt):
             "model": LLM_MODEL,
             "messages": messages,
             "temperature": 0.7,
-            "max_tokens": 4000  # Увеличено для reasoning
+            "max_tokens": 4000
         },
         timeout=180
     )
