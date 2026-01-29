@@ -53,7 +53,7 @@ docker compose up -d --build
 Пример (упрощённый):
 FLASK_SECRET_KEY=some_secret_key
 
-ORCHESTRATOR_URL=http://192.168.149.194:8000
+ORCHESTRATOR_URL=http://example.com
 API_KEY=your_orchestrator_api_key
 LLM_MODEL=qwen3-14b
 
